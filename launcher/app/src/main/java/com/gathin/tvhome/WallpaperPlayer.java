@@ -165,6 +165,40 @@ final class WallpaperPlayer {
         decoder.shutdownNow();
     }
 
+    boolean hasMultiple() {
+        return files.size() > 1;
+    }
+
+    void next() {
+        if (closed || loading || files.size() < 2) return;
+        List<File> playable = playable();
+        if (playable.size() < 2) return;
+        String previous = displayed.isEmpty() ? preferences.getString("image", "") : displayed;
+        File next = WallpaperRotation.pick(playable, previous, order, random);
+        if (next == null) return;
+        loading = true;
+        decoder.execute(() -> {
+            Bitmap bitmap = decode(next);
+            root.post(() -> {
+                loading = false;
+                if (closed || !active) {
+                    if (bitmap != null) bitmap.recycle();
+                    return;
+                }
+                if (bitmap == null) {
+                    files.remove(next);
+                    next();
+                    return;
+                }
+                show(bitmap);
+                displayed = next.getName();
+                showCaption(true);
+                preferences.edit().putString("image", displayed)
+                        .putLong("changed", System.currentTimeMillis()).apply();
+            });
+        });
+    }
+
     void update() {
         if (!active || closed || loading || files.isEmpty()) return;
         String previous = preferences.getString("image", "");

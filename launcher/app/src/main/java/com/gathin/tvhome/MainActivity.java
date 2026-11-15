@@ -850,6 +850,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             libraryFromTopBar = true;   // closing it goes back to this button, not to the pill after the last row
         });
         btnLibraryTop.setVisibility(cfg.libraryButton && cfg.appLibrary ? View.VISIBLE : View.GONE);
+        View btnNextWallpaper = findViewById(R.id.btnNextWallpaper);
+        if (wallpaperPlayer != null && wallpaperPlayer.hasMultiple()) {
+            btnNextWallpaper.setVisibility(View.VISIBLE);
+            btnNextWallpaper.setOnClickListener(v -> wallpaperPlayer.next());
+        } else {
+            btnNextWallpaper.setVisibility(View.GONE);
+        }
         addTopBarApps(cfg.topBarApps, cfg.launchActions);
         iconOnlyButtons = cfg.iconOnlyButtons;
         topMenu = cfg.topMenu;
