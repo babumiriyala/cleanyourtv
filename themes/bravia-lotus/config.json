@@ -4,6 +4,7 @@
   "wallpaper_true_color": true,
   "ambient_glow": false,
   "dock_glass": true,
+  "dock_title": false,
   "top_menu": true,
   "rows_below_dock": 0,
   "dock_row": true
