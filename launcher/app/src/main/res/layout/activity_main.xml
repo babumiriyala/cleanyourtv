@@ -373,6 +373,15 @@
                     android:nextFocusDown="@+id/grid" />
 
                 <TextView
+                    android:id="@+id/btnNextWallpaper"
+                    style="@style/TopButtonIcon"
+                    android:visibility="gone"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="@string/next_wallpaper"
+                    android:drawableStart="@drawable/ic_wallpaper_next"
+                    android:nextFocusDown="@+id/grid" />
+
+                <TextView
                     android:id="@+id/btnSettings"
                     style="@style/TopButton"
                     android:text="@string/settings"
