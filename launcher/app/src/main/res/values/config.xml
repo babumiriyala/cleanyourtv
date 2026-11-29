@@ -427,6 +427,9 @@
     <!-- Every app tile is its icon on a card tinted from that icon, name only under the focused tile,
          instead of each app's own banner. Off by default; a theme can set "uniform_tiles": true. -->
     <bool name="uniform_tiles">false</bool>
+    <!-- Material You / iOS-style wallpaper-adaptive tiles: cards and monochrome icons automatically take the active
+         wallpaper's colour palette and update whenever the wallpaper changes. Off by default. -->
+    <bool name="wallpaper_tinted_tiles">true</bool>
     <!-- Optional direct Home picker in the app library: OK toggles the checkmark, checked apps first.
          Off by default; a theme can set "app_library_selection": true (also needs app_library). -->
     <bool name="app_library_selection">false</bool>

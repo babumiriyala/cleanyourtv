@@ -14,6 +14,8 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -80,6 +82,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         int ambient;
         /** uniform_tiles card fill, top and bottom colour; null until sampled from the icon. */
         int[] backdrop;
+        /** wallpaper_tinted_tiles monochrome glyph cached for the current wallpaper accent. */
+        Drawable tintedIcon;
 
         Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
             this(APP, label, component, banner, icon, null, 0);
@@ -218,6 +222,9 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final Map<String, String> appLabels, appBanners;
     /** Every app tile is its icon on a card tinted from that icon, never its banner (config.xml, uniform_tiles). */
     private final boolean uniformTiles;
+    /** Material You-style wallpaper-tinted cards and monochrome icons (config.xml, wallpaper_tinted_tiles). */
+    private final boolean wallpaperTintedTiles;
+    private int wallpaperAccent = 0xFF7B8FA6;
     /** Packages drawn from their icon and name even when they have a banner (config.xml icon_tiles). */
     private final Set<String> iconTiles;
     private final List<Entry> items = new ArrayList<>();
@@ -248,6 +255,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.appLabels = cfg.appLabels;
         this.appBanners = cfg.appBanners;
         this.uniformTiles = cfg.uniformTiles;
+        this.wallpaperTintedTiles = cfg.wallpaperTintedTiles;
         // Tiles keep their identity across reload(), so a focused tile stays on its app instead of
         // its view being rebound to whatever app now sits in that slot.
         setHasStableIds(true);
@@ -297,8 +305,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
             if (!seen.add(pkg + '\n' + label)) continue;
             Drawable banner = null;
-            // uniform_tiles draws the icon, so an app's banner is never loaded. A module card keeps its banner.
-            if (!(uniformTiles && card == null)) {
+            // uniform_tiles and wallpaper_tinted_tiles draw the icon, so an app's banner is never loaded. A module card keeps its banner.
+            if (!((uniformTiles || wallpaperTintedTiles) && card == null)) {
                 banner = bundledBanner(appBanners.get(pkg));
                 if (banner == null) banner = iconTiles.contains(pkg) ? iconBanner(ri.loadIcon(pm)) : loadBanner(pm, ri);
             }
@@ -434,11 +442,16 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         name.setLayoutParams(nameLp);
         // A sideways row would stretch a match_parent item across the whole screen: give it a grid column's width.
         if (singleRow) v.getLayoutParams().width = inner / dockSize;
-        if (uniformTiles) {
+        if (uniformTiles || wallpaperTintedTiles) {
             // tvOS-style tile: a large centred mark, no caption inside the card.
             View icon = v.findViewById(R.id.icon);
             FrameLayout.LayoutParams iconLp = (FrameLayout.LayoutParams) icon.getLayoutParams();
-            iconLp.width = iconLp.height = Math.round(h * ICON_SHARE);
+            if (wallpaperTintedTiles) {
+                iconLp.width = Math.round(w * 0.68f);
+                iconLp.height = Math.round(h * 0.56f);
+            } else {
+                iconLp.width = iconLp.height = Math.round(h * ICON_SHARE);
+            }
             iconLp.bottomMargin = 0;
             icon.setLayoutParams(iconLp);
         } else if (h < Math.round(DESIGN_H_DP * density)) {
@@ -491,7 +504,15 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         // A fully opaque banner covers the whole card (centerCrop), so the card's own fill under it is drawn for
         // nothing on every frame; keep it under banners with transparent parts and under icon tiles.
         h.card.setBackground(e.banner != null && e.banner.getOpacity() == PixelFormat.OPAQUE ? null : h.cardBackground);
-        if (uniformTiles && e.banner == null) {
+        if (wallpaperTintedTiles && e.banner == null) {
+            if (e.backdrop == null) e.backdrop = wallpaperCardGradient(wallpaperAccent);
+            float density = ctx.getResources().getDisplayMetrics().density;
+            GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop);
+            gd.setCornerRadius(cornerRadius(h.card.getLayoutParams().width, density));
+            gd.setStroke(Math.max(1, Math.round(density)), wallpaperCardStroke(wallpaperAccent));
+            h.card.setBackground(gd);
+            if (e.tintedIcon == null) e.tintedIcon = buildMonochromeIcon(ctx, e.icon, wallpaperIconTint(wallpaperAccent));
+        } else if (uniformTiles && e.banner == null) {
             if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
             h.card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop));
         }
@@ -504,10 +525,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         } else {
             h.banner.setImageDrawable(null);
             h.banner.setVisibility(View.GONE);
-            h.icon.setImageDrawable(e.icon);
+            h.icon.setImageDrawable(wallpaperTintedTiles ? e.tintedIcon : e.icon);
             h.icon.setVisibility(View.VISIBLE);
             h.label.setText(e.label);
-            h.label.setVisibility(uniformTiles ? View.GONE : View.VISIBLE);
+            h.label.setVisibility(uniformTiles || wallpaperTintedTiles ? View.GONE : View.VISIBLE);
         }
         h.card.setOnClickListener(v -> launch(e));
         h.card.setOnLongClickListener(v -> {
@@ -685,9 +706,182 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         if (position < 0 || position >= items.size()) return 0xFF444444;
         Entry e = items.get(position);
         if (e.ambient == 0) {
+            if (wallpaperTintedTiles && e.banner == null) return wallpaperAccent;
             e.ambient = uniformTiles && e.banner == null ? dominantColor(e.icon) : vividColor(e.banner != null ? e.banner : e.icon);
         }
         return e.ambient;
+    }
+
+    /** Updates every tile's card and monochrome icon tint when the active wallpaper changes. */
+    void setWallpaperAccent(int accent) {
+        if (accent == 0 || accent == wallpaperAccent) return;
+        wallpaperAccent = accent;
+        if (!wallpaperTintedTiles) return;
+        for (Entry e : items) {
+            e.backdrop = null;
+            e.tintedIcon = null;
+        }
+        notifyDataSetChanged();
+    }
+
+    private static int[] wallpaperCardGradient(int accent) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(accent, hsv);
+        boolean mono = hsv[1] < 0.14f;
+        float h = mono ? 215f : hsv[0];
+        float s = mono ? 0.16f : Math.max(0.45f, Math.min(0.76f, hsv[1]));
+        hsv[0] = h;
+        hsv[1] = s;
+        hsv[2] = 0.30f;
+        int top = (0xE0 << 24) | (Color.HSVToColor(hsv) & 0x00FFFFFF);
+        hsv[2] = 0.16f;
+        int bot = (0xE8 << 24) | (Color.HSVToColor(hsv) & 0x00FFFFFF);
+        return new int[]{top, bot};
+    }
+
+    private static int wallpaperCardStroke(int accent) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(accent, hsv);
+        hsv[1] = hsv[1] < 0.14f ? 0.12f : Math.min(0.55f, hsv[1]);
+        hsv[2] = 0.92f;
+        return (0x4D << 24) | (Color.HSVToColor(hsv) & 0x00FFFFFF);
+    }
+
+    private static int wallpaperIconTint(int accent) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(accent, hsv);
+        if (hsv[1] < 0.14f) return 0xFFF2F5FA;
+        hsv[1] = Math.max(0.18f, Math.min(0.32f, hsv[1] * 0.4f));
+        hsv[2] = 0.98f;
+        return Color.HSVToColor(hsv);
+    }
+
+    private static Drawable buildMonochromeIcon(Context ctx, Drawable live, int tintColor) {
+        if (live == null) return null;
+        int n = 128;
+        Bitmap bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
+        if (d instanceof AdaptiveIconDrawable && ((AdaptiveIconDrawable) d).getForeground() != null) {
+            Drawable fg = ((AdaptiveIconDrawable) d).getForeground();
+            Rect saved = new Rect(fg.getBounds());
+            int pad = n / 6;
+            fg.setBounds(-pad, -pad, n + pad, n + pad);
+            fg.draw(canvas);
+            fg.setBounds(saved);
+        } else {
+            Rect saved = new Rect(d.getBounds());
+            d.setBounds(0, 0, n, n);
+            d.draw(canvas);
+            d.setBounds(saved);
+        }
+        int[] px = new int[n * n];
+        bmp.getPixels(px, 0, n, 0, 0, n, n);
+        int rgb = tintColor & 0x00FFFFFF;
+        int[] origAlpha = new int[px.length];
+        int minX = n, minY = n, maxX = -1, maxY = -1;
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < n; x++) {
+                int idx = y * n + x;
+                int a = px[idx] >>> 24;
+                origAlpha[idx] = a;
+                if (a >= 64) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        boolean stripped = false;
+        int bw = maxX - minX + 1, bh = maxY - minY + 1;
+        if (bw > 24 && bh > 24 && Math.abs(bw - bh) <= Math.max(bw, bh) * 0.16f) {
+            int yTop = minY + Math.max(3, bh / 12), yBot = maxY - Math.max(3, bh / 12);
+            int xLeft = minX + Math.max(3, bw / 12), xRight = maxX - Math.max(3, bw / 12);
+            int topBg = boxRowPlate(bmp, minX + bw / 5, maxX - bw / 5, yTop);
+            int botBg = boxRowPlate(bmp, minX + bw / 5, maxX - bw / 5, yBot);
+            int leftBg = boxColPlate(bmp, minY + bh / 5, maxY - bh / 5, xLeft);
+            int rightBg = boxColPlate(bmp, minY + bh / 5, maxY - bh / 5, xRight);
+            if (topBg != 0 && botBg != 0 && (leftBg != 0 || rightBg != 0)) {
+                for (int y = 0; y < n; y++) {
+                    float t = Math.max(0f, Math.min(1f, (y - yTop) / (float) Math.max(1, yBot - yTop)));
+                    int bg = mix(topBg, botBg, t);
+                    int bgr = Color.red(bg), bgg = Color.green(bg), bgb = Color.blue(bg);
+                    for (int x = 0; x < n; x++) {
+                        int idx = y * n + x, p = px[idx], a = origAlpha[idx];
+                        if (a == 0) { px[idx] = 0; continue; }
+                        int dist = Math.abs(Color.red(p) - bgr) + Math.abs(Color.green(p) - bgg) + Math.abs(Color.blue(p) - bgb);
+                        float fg = Math.max(0f, Math.min(1f, (dist - 38f) / 56f));
+                        px[idx] = (Math.round(a * fg) << 24) | rgb;
+                    }
+                }
+                stripped = true;
+            }
+        }
+        if (!stripped) {
+            float[] hsv = new float[3];
+            int cnt = 0, darkCnt = 0, satCnt = 0, whiteCnt = 0;
+            for (int i = 0; i < px.length; i++) {
+                if (origAlpha[i] < 64) continue;
+                cnt++;
+                Color.colorToHSV(px[i], hsv);
+                if (hsv[2] < 0.20f) darkCnt++;
+                if (hsv[1] > 0.45f) satCnt++;
+                if (hsv[1] < 0.18f && hsv[2] > 0.82f) whiteCnt++;
+            }
+            boolean dropDark = cnt > 0 && darkCnt > 0 && darkCnt < cnt * 0.45f && (cnt - darkCnt) > cnt * 0.45f;
+            boolean dropWhite = !dropDark && cnt > 0 && satCnt > cnt * 0.55f && whiteCnt > 0 && whiteCnt < cnt * 0.35f;
+            for (int i = 0; i < px.length; i++) {
+                int a = origAlpha[i];
+                if (a == 0) { px[i] = 0; continue; }
+                float factor = 1f;
+                if (dropDark || dropWhite) {
+                    Color.colorToHSV(px[i], hsv);
+                    if (dropDark) factor = Math.max(0f, Math.min(1f, (hsv[2] - 0.16f) / 0.24f));
+                    else if (hsv[1] < 0.22f && hsv[2] > 0.78f) factor = Math.max(0f, Math.min(1f, (hsv[1] - 0.10f) / 0.12f));
+                }
+                px[i] = (Math.round(a * factor) << 24) | rgb;
+            }
+        }
+        int survived = 0;
+        int gx0 = n, gy0 = n, gx1 = -1, gy1 = -1;
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < n; x++) {
+                int p = px[y * n + x];
+                if ((p >>> 24) >= 48) {
+                    survived++;
+                    if (x < gx0) gx0 = x;
+                    if (x > gx1) gx1 = x;
+                    if (y < gy0) gy0 = y;
+                    if (y > gy1) gy1 = y;
+                }
+            }
+        }
+        if (survived < n * n * 0.01f) {
+            gx0 = minX; gy0 = minY; gx1 = maxX; gy1 = maxY;
+            for (int i = 0; i < px.length; i++) px[i] = (origAlpha[i] << 24) | rgb;
+        }
+        bmp.setPixels(px, 0, n, 0, 0, n, n);
+        if (gx1 >= gx0 && gy1 >= gy0) {
+            Bitmap cropped = Bitmap.createBitmap(bmp, gx0, gy0, gx1 - gx0 + 1, gy1 - gy0 + 1);
+            bmp.recycle();
+            return new BitmapDrawable(ctx.getResources(), cropped);
+        }
+        return new BitmapDrawable(ctx.getResources(), bmp);
+    }
+
+    private static int boxRowPlate(Bitmap bmp, int x0, int x1, int y) {
+        if (x1 <= x0) return 0;
+        int[] row = new int[x1 - x0 + 1];
+        bmp.getPixels(row, 0, row.length, x0, y, row.length, 1);
+        return plateColor(row);
+    }
+
+    private static int boxColPlate(Bitmap bmp, int y0, int y1, int x) {
+        if (y1 <= y0) return 0;
+        int[] col = new int[y1 - y0 + 1];
+        bmp.getPixels(col, 0, 1, x, y0, 1, col.length);
+        return plateColor(col);
     }
 
     /** Share of the tile height the icon takes in uniform_tiles mode (onCreateViewHolder). */

@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -61,6 +62,18 @@ final class WallpaperPlayer {
     private final String latitude, longitude;
     private LocalDate sunDay;
     private int[] sun;
+    private int accent = 0xFF7B8FA6;
+    private AccentListener accentListener;
+
+    interface AccentListener {
+        void onAccentChanged(int accent);
+    }
+
+    private static final class Frame {
+        final Bitmap bitmap;
+        final int accent;
+        Frame(Bitmap bitmap, int accent) { this.bitmap = bitmap; this.accent = accent; }
+    }
 
     WallpaperPlayer(Context context, FrameLayout root, Config config) {
         this.root = root;
@@ -109,9 +122,9 @@ final class WallpaperPlayer {
         File first = WallpaperRotation.find(playable, previous);
         if (first == null) first = WallpaperRotation.pick(playable, previous, order, random);
         while (first != null) {
-            Bitmap bitmap = decode(first);
-            if (bitmap != null) {
-                show(bitmap);
+            Frame frame = decode(first);
+            if (frame != null) {
+                show(frame);
                 // The picture covers the whole screen: the root's plain colour under it is overdraw.
                 root.setBackground(null);
                 displayed = first.getName();
@@ -169,6 +182,14 @@ final class WallpaperPlayer {
         return files.size() > 1;
     }
 
+    int accentColor() {
+        return accent;
+    }
+
+    void setAccentListener(AccentListener listener) {
+        accentListener = listener;
+    }
+
     void next() {
         if (closed || loading || files.size() < 2) return;
         List<File> playable = playable();
@@ -178,19 +199,19 @@ final class WallpaperPlayer {
         if (next == null) return;
         loading = true;
         decoder.execute(() -> {
-            Bitmap bitmap = decode(next);
+            Frame frame = decode(next);
             root.post(() -> {
                 loading = false;
                 if (closed || !active) {
-                    if (bitmap != null) bitmap.recycle();
+                    if (frame != null) frame.bitmap.recycle();
                     return;
                 }
-                if (bitmap == null) {
+                if (frame == null) {
                     files.remove(next);
                     next();
                     return;
                 }
-                show(bitmap);
+                show(frame);
                 displayed = next.getName();
                 showCaption(true);
                 preferences.edit().putString("image", displayed)
@@ -213,20 +234,20 @@ final class WallpaperPlayer {
         File next = selected;
         loading = true;
         decoder.execute(() -> {
-            Bitmap bitmap = decode(next);
+            Frame frame = decode(next);
             root.post(() -> {
                 loading = false;
                 if (closed || !active) {
-                    if (bitmap != null) bitmap.recycle();
+                    if (frame != null) frame.bitmap.recycle();
                     return;
                 }
-                if (bitmap == null) {
+                if (frame == null) {
                     files.remove(next);
                     Log.w("TvHome.Wallpaper", "Skipping unreadable image: " + next.getName());
                     update();
                     return;
                 }
-                show(bitmap);
+                show(frame);
                 displayed = next.getName();
                 showCaption(true);
                 if (!displayed.equals(previous) || changed == 0) {
@@ -293,6 +314,14 @@ final class WallpaperPlayer {
         return key.toString();
     }
 
+    private void show(Frame frame) {
+        if (frame.accent != 0) {
+            accent = frame.accent;
+            if (accentListener != null) accentListener.onAccentChanged(accent);
+        }
+        show(frame.bitmap);
+    }
+
     /** Puts a picture on screen and releases the previous one after a frame has drawn the new one. */
     private void show(Bitmap bitmap) {
         Bitmap old = current;
@@ -303,7 +332,7 @@ final class WallpaperPlayer {
         if (old != null && old != bitmap) image.postDelayed(old::recycle, 500);
     }
 
-    private Bitmap decode(File file) {
+    private Frame decode(File file) {
         try {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
@@ -325,14 +354,51 @@ final class WallpaperPlayer {
             Bitmap decoded = BitmapFactory.decodeFile(file.getPath(), options);
             if (decoded == null) return null;
             if (dimColor != 0) new Canvas(decoded).drawColor(dimColor);
+            int sampledAccent = sampleAccent(decoded);
             // One copy in GPU memory instead of a software bitmap plus its texture; the decode stays off the UI
             // thread for rotations, and Home's return no longer uploads 4-8 MB to the GPU.
             Bitmap gpu = decoded.copy(Bitmap.Config.HARDWARE, false);
-            if (gpu == null) return decoded;
+            if (gpu == null) return new Frame(decoded, sampledAccent);
             decoded.recycle();
-            return gpu;
+            return new Frame(gpu, sampledAccent);
         } catch (Exception | OutOfMemoryError failure) {
             return null;
         }
+    }
+
+    private static int sampleAccent(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return 0xFF7B8FA6;
+        int n = 24;
+        float[] weight = new float[12];
+        float[][] sum = new float[12][3];
+        float[] hsv = new float[3];
+        float total = 0f;
+        for (int gy = 0; gy < n; gy++) {
+            int y = Math.min(h - 1, (gy * h) / n + h / (2 * n));
+            for (int gx = 0; gx < n; gx++) {
+                int x = Math.min(w - 1, (gx * w) / n + w / (2 * n));
+                int p = bmp.getPixel(x, y);
+                Color.colorToHSV(p, hsv);
+                if (hsv[1] < 0.22f || hsv[2] < 0.18f) continue;
+                int bin = (int) (hsv[0] / 30f) % 12;
+                float wt = hsv[1] * hsv[2];
+                weight[bin] += wt;
+                total += wt;
+                sum[bin][0] += Color.red(p) * wt;
+                sum[bin][1] += Color.green(p) * wt;
+                sum[bin][2] += Color.blue(p) * wt;
+            }
+        }
+        if (total < 1.2f) return 0xFF7B8FA6;   // monochrome / dark steel fallback
+        int best = 0;
+        for (int i = 1; i < 12; i++) if (weight[i] > weight[best]) best = i;
+        float wt = weight[best];
+        if (wt <= 0f) return 0xFF7B8FA6;
+        int raw = Color.rgb(Math.round(sum[best][0] / wt), Math.round(sum[best][1] / wt), Math.round(sum[best][2] / wt));
+        Color.colorToHSV(raw, hsv);
+        hsv[1] = Math.max(0.45f, Math.min(0.85f, hsv[1]));
+        hsv[2] = Math.max(0.58f, Math.min(0.88f, hsv[2]));
+        return Color.HSVToColor(hsv);
     }
 }
