@@ -697,14 +697,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     AnimationUtils.loadAnimation(this, R.anim.tile_enter), 0.06f));
         }
         adapter = new AppAdapter(this, this, COLUMNS, cfg);
-        if (cfg.wallpaperTintedTiles) {
-            adapter.setWallpaperAccent(wallpaperPlayer.accentColor());
-            if (!festive) glass.setAccent(wallpaperPlayer.accentColor());
-            wallpaperPlayer.setAccentListener(accent -> {
-                adapter.setWallpaperAccent(accent);
-                if (!festive) glass.setAccent(accent);
-            });
-        }
         dockApps = cfg.dockApps;
         fillDockLeavesSlots = !cfg.fillDock;
         Order savedOrder = Order.load(Order.file(this));
