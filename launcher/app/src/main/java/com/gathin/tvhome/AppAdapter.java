@@ -82,8 +82,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         int ambient;
         /** uniform_tiles card fill, top and bottom colour; null until sampled from the icon. */
         int[] backdrop;
-        /** wallpaper_tinted_tiles monochrome glyph cached for the current wallpaper accent. */
-        Drawable tintedIcon;
+        /** wallpaper_tinted_tiles full-colour logo with adaptive plate stripped, cached once per entry. */
+        Drawable cleanIcon;
 
         Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
             this(APP, label, component, banner, icon, null, 0);
@@ -511,7 +511,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             gd.setCornerRadius(cornerRadius(h.card.getLayoutParams().width, density));
             gd.setStroke(Math.max(1, Math.round(density)), wallpaperCardStroke(wallpaperAccent));
             h.card.setBackground(gd);
-            if (e.tintedIcon == null) e.tintedIcon = buildMonochromeIcon(ctx, e.icon, wallpaperIconTint(wallpaperAccent));
+            if (e.cleanIcon == null) e.cleanIcon = buildColorIcon(ctx, e.icon);
         } else if (uniformTiles && e.banner == null) {
             if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
             h.card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop));
@@ -525,7 +525,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         } else {
             h.banner.setImageDrawable(null);
             h.banner.setVisibility(View.GONE);
-            h.icon.setImageDrawable(wallpaperTintedTiles ? e.tintedIcon : e.icon);
+            h.icon.setImageDrawable(wallpaperTintedTiles ? e.cleanIcon : e.icon);
             h.icon.setVisibility(View.VISIBLE);
             h.label.setText(e.label);
             h.label.setVisibility(uniformTiles || wallpaperTintedTiles ? View.GONE : View.VISIBLE);
@@ -712,15 +712,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return e.ambient;
     }
 
-    /** Updates every tile's card and monochrome icon tint when the active wallpaper changes. */
+    /** Updates every tile's wallpaper-sampled card backdrop when the active wallpaper changes. */
     void setWallpaperAccent(int accent) {
         if (accent == 0 || accent == wallpaperAccent) return;
         wallpaperAccent = accent;
         if (!wallpaperTintedTiles) return;
-        for (Entry e : items) {
-            e.backdrop = null;
-            e.tintedIcon = null;
-        }
+        for (Entry e : items) e.backdrop = null;
         notifyDataSetChanged();
     }
 
@@ -747,16 +744,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return (0x4D << 24) | (Color.HSVToColor(hsv) & 0x00FFFFFF);
     }
 
-    private static int wallpaperIconTint(int accent) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(accent, hsv);
-        if (hsv[1] < 0.14f) return 0xFFF2F5FA;
-        hsv[1] = Math.max(0.18f, Math.min(0.32f, hsv[1] * 0.4f));
-        hsv[2] = 0.98f;
-        return Color.HSVToColor(hsv);
-    }
-
-    private static Drawable buildMonochromeIcon(Context ctx, Drawable live, int tintColor) {
+    /**
+     * Extracts the app's original full-colour logo without adaptive or square opaque plates,
+     * lifting dark neutral glyphs from stripped white plates so they stay legible on dark cards.
+     */
+    private static Drawable buildColorIcon(Context ctx, Drawable live) {
         if (live == null) return null;
         int n = 128;
         Bitmap bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
@@ -777,14 +769,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         int[] px = new int[n * n];
         bmp.getPixels(px, 0, n, 0, 0, n, n);
-        int rgb = tintColor & 0x00FFFFFF;
-        int[] origAlpha = new int[px.length];
+        int[] origPx = px.clone();
         int minX = n, minY = n, maxX = -1, maxY = -1;
         for (int y = 0; y < n; y++) {
             for (int x = 0; x < n; x++) {
-                int idx = y * n + x;
-                int a = px[idx] >>> 24;
-                origAlpha[idx] = a;
+                int a = px[y * n + x] >>> 24;
                 if (a >= 64) {
                     if (x < minX) minX = x;
                     if (x > maxX) maxX = x;
@@ -795,6 +784,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         boolean stripped = false;
         int bw = maxX - minX + 1, bh = maxY - minY + 1;
+        float[] hsv = new float[3];
         if (bw > 24 && bh > 24 && Math.abs(bw - bh) <= Math.max(bw, bh) * 0.16f) {
             int yTop = minY + Math.max(3, bh / 12), yBot = maxY - Math.max(3, bh / 12);
             int xLeft = minX + Math.max(3, bw / 12), xRight = maxX - Math.max(3, bw / 12);
@@ -803,44 +793,44 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             int leftBg = boxColPlate(bmp, minY + bh / 5, maxY - bh / 5, xLeft);
             int rightBg = boxColPlate(bmp, minY + bh / 5, maxY - bh / 5, xRight);
             if (topBg != 0 && botBg != 0 && (leftBg != 0 || rightBg != 0)) {
+                boolean lightPlate = Color.red(topBg) + Color.green(topBg) + Color.blue(topBg)
+                        + Color.red(botBg) + Color.green(botBg) + Color.blue(botBg) > 960;
                 for (int y = 0; y < n; y++) {
                     float t = Math.max(0f, Math.min(1f, (y - yTop) / (float) Math.max(1, yBot - yTop)));
                     int bg = mix(topBg, botBg, t);
                     int bgr = Color.red(bg), bgg = Color.green(bg), bgb = Color.blue(bg);
                     for (int x = 0; x < n; x++) {
-                        int idx = y * n + x, p = px[idx], a = origAlpha[idx];
+                        int idx = y * n + x, p = origPx[idx], a = p >>> 24;
                         if (a == 0) { px[idx] = 0; continue; }
                         int dist = Math.abs(Color.red(p) - bgr) + Math.abs(Color.green(p) - bgg) + Math.abs(Color.blue(p) - bgb);
                         float fg = Math.max(0f, Math.min(1f, (dist - 38f) / 56f));
-                        px[idx] = (Math.round(a * fg) << 24) | rgb;
+                        int alpha = Math.round(a * fg);
+                        int color = p & 0x00FFFFFF;
+                        if (alpha > 0 && lightPlate) {
+                            Color.colorToHSV(p, hsv);
+                            if (hsv[1] < 0.25f && hsv[2] < 0.35f) color = 0x00F4F4F4;
+                        }
+                        px[idx] = (alpha << 24) | color;
                     }
                 }
                 stripped = true;
             }
         }
         if (!stripped) {
-            float[] hsv = new float[3];
-            int cnt = 0, darkCnt = 0, satCnt = 0, whiteCnt = 0;
-            for (int i = 0; i < px.length; i++) {
-                if (origAlpha[i] < 64) continue;
+            int cnt = 0, darkCnt = 0;
+            for (int p : origPx) {
+                if ((p >>> 24) < 64) continue;
                 cnt++;
-                Color.colorToHSV(px[i], hsv);
-                if (hsv[2] < 0.20f) darkCnt++;
-                if (hsv[1] > 0.45f) satCnt++;
-                if (hsv[1] < 0.18f && hsv[2] > 0.82f) whiteCnt++;
+                Color.colorToHSV(p, hsv);
+                if (hsv[1] < 0.25f && hsv[2] < 0.32f) darkCnt++;
             }
-            boolean dropDark = cnt > 0 && darkCnt > 0 && darkCnt < cnt * 0.45f && (cnt - darkCnt) > cnt * 0.45f;
-            boolean dropWhite = !dropDark && cnt > 0 && satCnt > cnt * 0.55f && whiteCnt > 0 && whiteCnt < cnt * 0.35f;
-            for (int i = 0; i < px.length; i++) {
-                int a = origAlpha[i];
-                if (a == 0) { px[i] = 0; continue; }
-                float factor = 1f;
-                if (dropDark || dropWhite) {
-                    Color.colorToHSV(px[i], hsv);
-                    if (dropDark) factor = Math.max(0f, Math.min(1f, (hsv[2] - 0.16f) / 0.24f));
-                    else if (hsv[1] < 0.22f && hsv[2] > 0.78f) factor = Math.max(0f, Math.min(1f, (hsv[1] - 0.10f) / 0.12f));
+            if (cnt > 0 && darkCnt > cnt * 0.65f) {
+                for (int i = 0; i < px.length; i++) {
+                    int a = origPx[i] >>> 24;
+                    if (a == 0) continue;
+                    Color.colorToHSV(origPx[i], hsv);
+                    if (hsv[1] < 0.25f && hsv[2] < 0.40f) px[i] = (a << 24) | 0x00F2F4F8;
                 }
-                px[i] = (Math.round(a * factor) << 24) | rgb;
             }
         }
         int survived = 0;
@@ -859,7 +849,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         if (survived < n * n * 0.01f) {
             gx0 = minX; gy0 = minY; gx1 = maxX; gy1 = maxY;
-            for (int i = 0; i < px.length; i++) px[i] = (origAlpha[i] << 24) | rgb;
+            System.arraycopy(origPx, 0, px, 0, px.length);
         }
         bmp.setPixels(px, 0, n, 0, 0, n, n);
         if (gx1 >= gx0 && gy1 >= gy0) {
